@@ -1,0 +1,91 @@
+name: CI/CD
+
+# Flow: dev -> staging -> main
+#   - CI runs on every push to the three branches and on every PR into staging/main.
+#   - CD runs only on pushes (merges) to staging and main.
+on:
+  push:
+    branches: [dev, staging, main]
+  pull_request:
+    branches: [staging, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Cancel an in-progress run when a newer commit lands on the same branch/PR.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    name: CI - validate & package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v5
+
+      - name: List tracked files
+        run: git ls-files
+
+      - name: Fail on leftover merge-conflict markers
+        run: |
+          if git grep -nE '^(<<<<<<<|>>>>>>>)( |$)|^=======$' -- . ':!.github/'; then
+            echo "::error::Merge-conflict markers found (see lines above)."
+            exit 1
+          fi
+          echo "No conflict markers."
+
+      - name: Fail on accidental placeholder files
+        run: |
+          bad=$(git ls-files | grep -E '(^|/)New (Text Document|folder)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::Placeholder files committed:"
+            echo "$bad"
+            exit 1
+          fi
+          echo "No placeholder files."
+
+      - name: Warn on empty files and missing final newline
+        run: |
+          git ls-files -z -- '*.txt' '*.md' | while IFS= read -r -d '' f; do
+            if [ ! -s "$f" ]; then
+              echo "::warning file=$f::File is empty."
+            elif [ -n "$(tail -c1 "$f")" ]; then
+              echo "::warning file=$f::No newline at end of file."
+            fi
+          done
+
+      - name: Package build artifact
+        run: |
+          mkdir -p dist
+          git archive --format=zip -o "dist/sample-${GITHUB_SHA::7}.zip" HEAD
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v5
+        with:
+          name: sample-build
+          path: dist/
+          retention-days: 7
+
+  deploy:
+    name: CD - deploy to ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    needs: ci
+    if: github.event_name == 'push' && (github.ref_name == 'staging' || github.ref_name == 'main')
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v5
+        with:
+          name: sample-build
+          path: dist/
+
+      - name: Deploy
+        run: |
+          echo "Deploying $(ls dist) from ${GITHUB_REF_NAME} @ ${GITHUB_SHA::7}"
+          # TODO: replace with the real deploy command, e.g.
+          #   scp dist/*.zip user@server:/var/www/   (use secrets for credentials)
+          #   or: az webapp deploy / aws s3 cp / rsync ...
+          echo "Deploy step is a placeholder - nothing was published."
